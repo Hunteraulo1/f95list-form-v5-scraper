@@ -3,21 +3,27 @@ import * as v from 'valibot';
 import type { ApplyInput, GameRepository, SyncScope } from '../src/db/games.ts';
 import { type IndexerClient, IndexerError } from '../src/indexer/client.ts';
 import { threadSchema } from '../src/indexer/schemas.ts';
+import type { LcClient } from '../src/lewdcorner/client.ts';
+import { lcGameSchema } from '../src/lewdcorner/schemas.ts';
 import { createApp } from '../src/server/app.ts';
 import { createSyncController } from '../src/sync/controller.ts';
 import { captureLogger, fixture } from './helpers.ts';
 
 const TOKEN = 'a-token-of-16-chars+';
 const gameThread = v.parse(threadSchema, fixture('full-game'));
+const lcGame = v.parse(lcGameSchema, fixture('lc-game'));
 
 const setup = (
   overrides: {
     client?: Partial<IndexerClient>;
     repository?: Partial<GameRepository>;
+    lcClient?: LcClient;
   } = {},
 ) => {
+  const { lcClient } = overrides;
   const calls = {
     scopes: [] as SyncScope[],
+    origins: [] as (string | undefined)[],
     applied: [] as ApplyInput[],
   };
   const client: IndexerClient = {
@@ -27,8 +33,9 @@ const setup = (
     ...overrides.client,
   };
   const repository: GameRepository = {
-    listTracked: async (scope) => {
+    listTracked: async (scope, origin) => {
       calls.scopes.push(scope);
+      calls.origins.push(origin);
       return [{ id: 1000, lastChange: 1 }];
     },
     findGame: async (id) =>
@@ -46,6 +53,7 @@ const setup = (
     {
       client,
       fullConcurrency: 2,
+      lcClient,
       sinkFor: () => ({
         onUpdate() {},
         onUnchanged() {},
@@ -63,6 +71,7 @@ const setup = (
       controller,
       repository,
       client,
+      lcClient,
       authToken: TOKEN,
       logger,
     }),
@@ -124,6 +133,7 @@ describe('POST /sync', () => {
       scope: 'active',
       source: 'fast',
       total: 1,
+      byOrigin: { F95zone: 1 },
     });
 
     await call(app, 'POST', '/sync');
@@ -167,7 +177,11 @@ describe('POST /sync', () => {
 
     const response = await call(app, 'POST', '/sync');
 
-    expect(await response.json()).toEqual({ started: false, total: 0 });
+    expect(await response.json()).toEqual({
+      started: false,
+      total: 0,
+      byOrigin: { F95zone: 0 },
+    });
     expect(controller.status().state).toBe('idle');
   });
 
@@ -205,6 +219,7 @@ describe('POST /games/:gameId/refresh', () => {
     expect(response.status).toBe(200);
     expect(calls.applied).toEqual([
       {
+        origin: 'F95zone',
         threadId: 1000,
         lastChange: 1782662170,
         thread: gameThread,
@@ -321,6 +336,107 @@ describe('GET /threads/:threadId', () => {
 
     expect((await call(app, 'GET', '/threads/0')).status).toBe(400);
     expect((await call(app, 'GET', '/threads/1000000')).status).toBe(400);
+  });
+});
+
+describe('LewdCorner', () => {
+  const lc = (paths: string[] = []): LcClient => ({
+    releases: async (since) => {
+      paths.push(`releases:${since}`);
+      return { items: [], next: since };
+    },
+    game: async (id) => {
+      paths.push(`game:${id}`);
+      return lcGame;
+    },
+  });
+
+  test('POST /sync lit aussi les jeux LewdCorner du scope quand une clé est configurée', async () => {
+    const { app, calls, controller } = setup({ lcClient: lc() });
+
+    const response = await call(app, 'POST', '/sync', { scope: 'active' });
+    await controller.whenIdle();
+
+    expect(await response.json()).toEqual({
+      started: true,
+      scope: 'active',
+      source: 'fast',
+      total: 2,
+      byOrigin: { F95zone: 1, LewdCorner: 1 },
+    });
+    expect(calls.origins).toEqual([undefined, 'LewdCorner']);
+    const status = controller.status();
+    expect(status.lastReport?.byOrigin.LewdCorner).toMatchObject({
+      total: 1,
+      unchanged: 1,
+    });
+  });
+
+  test('actualise un jeu LewdCorner via v1/game', async () => {
+    const paths: string[] = [];
+    const { app, calls } = setup({
+      lcClient: lc(paths),
+      repository: {
+        findGame: async () => ({
+          id: 7,
+          threadId: 14806,
+          origin: 'LewdCorner',
+        }),
+      },
+    });
+
+    const response = await call(app, 'POST', '/games/7/refresh');
+
+    expect(response.status).toBe(200);
+    expect(paths).toEqual(['game:14806']);
+    expect(calls.applied[0]).toMatchObject({
+      origin: 'LewdCorner',
+      threadId: 14806,
+      lastChange: 1796815915,
+      updateName: false,
+      thread: { name: 'Example Game', version: '0.82' },
+    });
+  });
+
+  test('GET /threads/:id?origin=LewdCorner : aperçu, ou 422 sans clé', async () => {
+    const without = setup();
+    expect(
+      (await call(without.app, 'GET', '/threads/14806?origin=LewdCorner'))
+        .status,
+    ).toBe(422);
+
+    const { app, calls } = setup({ lcClient: lc() });
+    const response = await call(app, 'GET', '/threads/14806?origin=LewdCorner');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      threadId: 14806,
+      origin: 'LewdCorner',
+      lastChange: 1796815915,
+      editionStatus: 'completed',
+    });
+    expect(calls.applied).toHaveLength(0);
+  });
+
+  test('une clé refusée renvoie 502 avec le type d’erreur', async () => {
+    const { app } = setup({
+      lcClient: {
+        ...lc(),
+        game: async () => {
+          throw new IndexerError('unauthorized', 'HTTP 401');
+        },
+      },
+      repository: {
+        findGame: async () => ({
+          id: 7,
+          threadId: 14806,
+          origin: 'LewdCorner',
+        }),
+      },
+    });
+
+    const response = await call(app, 'POST', '/games/7/refresh');
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ error: 'unauthorized' });
   });
 });
 

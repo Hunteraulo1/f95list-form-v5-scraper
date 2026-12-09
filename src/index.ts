@@ -3,6 +3,7 @@ import { createGameRepository } from './db/games.ts';
 import { createPool } from './db/pool.ts';
 import { createIndexerClient } from './indexer/client.ts';
 import { serializeFast } from './indexer/serialize.ts';
+import { createLcClient } from './lewdcorner/client.ts';
 import { createLogger } from './logger.ts';
 import { createApp } from './server/app.ts';
 import { createSyncController } from './sync/controller.ts';
@@ -38,14 +39,34 @@ const client = serializeFast(
     },
   }),
 );
+//? Un seul client LewdCorner aussi : il espace toutes les requêtes pour tenir dans le quota du rang.
+const lcClient = config.lewdcorner
+  ? createLcClient({
+      baseUrl: config.lewdcorner.apiUrl,
+      apiKey: config.lewdcorner.apiKey,
+      minIntervalMs: config.lewdcorner.minIntervalMs,
+      userAgent: config.userAgent,
+      onRequest: ({ path, status, durationMs, error }) => {
+        const failed = error !== undefined || (status ?? 0) >= 400;
+        logger[
+          failed ? 'warn' : path.startsWith('v1/releases') ? 'info' : 'debug'
+        ](
+          { event: 'lewdcorner.request', path, status, durationMs, error },
+          `GET ${path} ${status ?? 'échec'} (${durationMs} ms)`,
+        );
+      },
+    })
+  : undefined;
 const pool = createPool(config.databaseUrl);
 const repository = createGameRepository(pool);
 
 const controller = createSyncController(
   {
     client,
-    sinkFor: ({ runId }) => createDbSink(repository, logger, runId),
+    sinkFor: ({ runId, origin }) =>
+      createDbSink(repository, logger, runId, origin),
     fullConcurrency: config.fullConcurrency,
+    lcClient,
   },
   logger,
 );
@@ -56,6 +77,7 @@ const server = Bun.serve({
     controller,
     repository,
     client,
+    lcClient,
     authToken: config.authToken,
     logger,
   }).fetch,
@@ -64,6 +86,7 @@ logger.info(
   {
     port: server.port,
     indexer: config.indexerUrl,
+    lewdcorner: config.lewdcorner?.apiUrl ?? 'désactivé (pas de LC_API_KEY)',
     userAgent: config.userAgent,
   },
   'scraper démarré',
