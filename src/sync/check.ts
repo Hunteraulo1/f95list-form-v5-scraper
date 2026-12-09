@@ -65,11 +65,10 @@ export const checkThreads = async (
     signal?: AbortSignal;
   },
 ): Promise<CheckResult[]> => {
+  //? Comme avant LewdCorner : un doublon garde la place du premier et le `lastChange` du dernier.
   const known = new Map<string, CheckedThread>();
-  for (const thread of threads) {
-    const key = keyOf(thread.origin, thread.id);
-    if (!known.has(key)) known.set(key, thread);
-  }
+  for (const thread of threads)
+    known.set(keyOf(thread.origin, thread.id), thread);
   const results = new Map<string, CheckResult>();
   const tracked = (origin: Origin) =>
     [...known.values()]

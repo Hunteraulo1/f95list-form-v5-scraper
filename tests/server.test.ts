@@ -298,6 +298,27 @@ describe('logs', () => {
   });
 });
 
+describe('doublons', () => {
+  test('un doublon garde la place du premier et le lastChange du dernier, comme avant', async () => {
+    const { app, calls } = setup();
+
+    const response = await call(app, 'POST', '/threads/check', {
+      threads: [
+        { id: 1, lastChange: TS - 10 },
+        { id: 2, lastChange: TS },
+        { id: 1, lastChange: TS },
+      ],
+    });
+    const { results } = (await response.json()) as Results;
+
+    expect(results.map((r) => [r.id, r.result, r.lastChange])).toEqual([
+      [1, 'unchanged', TS],
+      [2, 'unchanged', TS],
+    ]);
+    expect(calls.full).toEqual([]);
+  });
+});
+
 describe('LewdCorner', () => {
   const lc = (paths: string[] = []): LcClient => ({
     releases: async (since) => {
