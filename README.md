@@ -33,13 +33,14 @@ Correspondance des champs : `title` → `name`, `overview` → `description`, `c
 
 ### Ce qui est écrit en base
 
-| Table | Colonnes | Conditions |
-|---|---|---|
-| `game` | `description`, `image_external`, `developer`, `last_updated`, `downloads`, `reviews`, `score`, `votes`, `last_change` | tous les jeux F95zone concernés (`last_change` n'est pas touché par le scope `inactive`) |
-| `game` | `name` | **uniquement** avec `updateName` (nouveau jeu), jamais par le cron |
-| `game_edition` | `version`, `status`, `last_auto_check` | éditions avec `auto_check = 1` et `active = 1` |
+| Table          | Colonnes                                                                                                              | Conditions                                                                               |
+| -------------- | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `game`         | `description`, `image_external`, `developer`, `last_updated`, `downloads`, `reviews`, `score`, `votes`, `last_change` | tous les jeux F95zone concernés (`last_change` n'est pas touché par le scope `inactive`) |
+| `game`         | `name`                                                                                                                | **uniquement** avec `updateName` (nouveau jeu), jamais par le cron                       |
+| `game_edition` | `version`, `status`, `last_auto_check`                                                                                | éditions avec `auto_check = 1` et `active = 1`                                           |
 
 Détails de conversion (voir [src/db/columns.ts](src/db/columns.ts)) :
+
 - `last_updated` est écrit **en UTC**, quel que soit le fuseau de la session MariaDB : ton projet doit le lire comme de l'UTC. C'est la date de mise à jour du thread, que l'API remplace par la date du jour à chaque changement de version.
 - `downloads` est un JSON `[{platform, links: [{host, url}]}]`. Les « liens » XPath hérités de l'API (`//a[starts-with(@href,…)]`) sont **écartés**, car inutilisables ; les plateformes qui n'ont plus aucun lien disparaissent aussi.
 - `reviews` est un JSON `[{user, score, message, likes, timestamp}]`.
@@ -53,13 +54,13 @@ Le schéma appartient au projet principal (MikroORM) : le scraper ne migre rien.
 
 Toutes les routes, sauf `/health`, demandent `Authorization: Bearer <AUTH_TOKEN>`.
 
-| Route | Rôle |
-|---|---|
-| `GET /health` | Healthcheck (Coolify), sans authentification |
-| `POST /sync` | Lance un cycle sur les jeux lus en base. Corps optionnel : `{ "scope": "active" \| "inactive" \| "all" }` (`all` par défaut). Répond `202` avec la `source` utilisée pour F95zone (`raw` pour `inactive`, `fast` sinon) et le nombre de jeux par origine (`byOrigin`), ou `409` si un cycle est déjà en cours |
-| `GET /status` | État du cycle en cours et rapport du dernier cycle, avec le détail par origine (`lastReport.byOrigin`) |
-| `POST /games/:gameId/refresh` | Actualise un jeu existant, sans comparer au `last_change`. Corps optionnel : `{ "updateName": true }` (`false` par défaut) |
-| `GET /threads/:threadId` | Aperçu d'un jeu pas encore en base : renvoie les données décodées et le statut converti, **sans rien écrire**. `?origin=LewdCorner` pour un thread LewdCorner (`F95zone` par défaut) |
+| Route                         | Rôle                                                                                                                                                                                                                                                                                                          |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /health`                 | Healthcheck (Coolify), sans authentification                                                                                                                                                                                                                                                                  |
+| `POST /sync`                  | Lance un cycle sur les jeux lus en base. Corps optionnel : `{ "scope": "active" \| "inactive" \| "all" }` (`all` par défaut). Répond `202` avec la `source` utilisée pour F95zone (`raw` pour `inactive`, `fast` sinon) et le nombre de jeux par origine (`byOrigin`), ou `409` si un cycle est déjà en cours |
+| `GET /status`                 | État du cycle en cours et rapport du dernier cycle, avec le détail par origine (`lastReport.byOrigin`)                                                                                                                                                                                                        |
+| `POST /games/:gameId/refresh` | Actualise un jeu existant, sans comparer au `last_change`. Corps optionnel : `{ "updateName": true }` (`false` par défaut)                                                                                                                                                                                    |
+| `GET /threads/:threadId`      | Aperçu d'un jeu pas encore en base : renvoie les données décodées et le statut converti, **sans rien écrire**. `?origin=LewdCorner` pour un thread LewdCorner (`F95zone` par défaut)                                                                                                                          |
 
 `gameId` est l'id du jeu en base, `threadId` l'id du thread F95zone ou LewdCorner. `POST /games/:gameId/refresh` renvoie `404` (jeu inconnu, ou thread supprimé ou invisible), `422` (origine non prise en charge, LewdCorner sans `LC_API_KEY`, ou pas de `thread_id`) ou `502` (API distante indisponible, clé LewdCorner refusée : le champ `error` donne le type).
 
@@ -81,25 +82,34 @@ Le User-Agent envoyé à l'API, `f95list-scraper/<version> (+<USER_AGENT_CONTACT
 Une ligne JSON par log sur la sortie standard, au format [ECS](https://www.elastic.co/docs/reference/ecs) : c'est au collecteur de la nouvelle stack (Filebeat, Elastic Agent…) de les expédier vers Elasticsearch. Rien n'est écrit en base pour ça.
 
 ```json
-{"log":{"level":"warn"},"@timestamp":"…","service":{"name":"f95list-scraper","type":"bun","environment":"prod"},
- "event":{"dataset":"f95list-scraper","action":"sync.game.failed"},
- "scraper":{"runId":"…","threadId":42,"kind":"network","reason":"…"},"message":"échec de synchro du thread 42 (network)"}
+{
+  "log": { "level": "warn" },
+  "@timestamp": "…",
+  "service": {
+    "name": "f95list-scraper",
+    "type": "bun",
+    "environment": "prod"
+  },
+  "event": { "dataset": "f95list-scraper", "action": "sync.game.failed" },
+  "scraper": { "runId": "…", "threadId": 42, "kind": "network", "reason": "…" },
+  "message": "échec de synchro du thread 42 (network)"
+}
 ```
 
 `event.action` nomme l'événement, tout le reste des données est sous `scraper.*`, une erreur sous `error.*`. `scraper.runId` relie tous les logs d'un même cycle.
 
-| `event.action` | Niveau | Contenu (`scraper.*`) |
-|---|---|---|
-| `sync.started` | info | `runId`, `scope`, `source` (`fast` ou `raw`), `total`, `byOrigin` (nombre de jeux par origine) |
-| `sync.finished` | info, warn si `partial`/`aborted`, error si `failed` | `runId`, `scope`, `outcome` (`success`, `partial`, `aborted`, `failed`), `total`, `checked`, `changed`, `updated`, `unchanged`, `notFound`, `failed`, `durationMs`, `byOrigin` (le même rapport par origine) |
-| `sync.game.updated` | info | `runId`, `origin`, `threadId`, `lastChange`, `version`, `apiStatus`, `games`, `editions` |
-| `sync.game.not_found` | warn | `runId`, `origin`, `threadId` (thread supprimé, privé, déplacé, ou invisible pour la clé LewdCorner) |
-| `sync.game.failed` | warn, error si `bad_request`/`invalid_response`/`unauthorized` | `runId`, `origin`, `threadId`, `kind`, `reason` |
-| `game.refreshed` | info | `gameId`, `origin`, `threadId`, `updateName`, `lastChange`, `games`, `editions` |
-| `indexer.request` | info pour `/fast`, debug pour le reste, warn si échec ou plus de 30 s | `path`, `status`, `durationMs`, `cache` (`cf-cache-status`) |
-| `lewdcorner.request` | info pour `v1/releases`, debug pour le reste, warn si échec ou statut ≥ 400 | `path`, `status`, `durationMs` |
-| `indexer.error` | warn | `kind`, `reason` (API de F95Checker ou de LewdCorner en échec) |
-| `http.request` | info, warn si 4xx, error si 5xx | `method`, `path`, `route`, `status`, `durationMs` (le healthcheck est exclu) |
+| `event.action`        | Niveau                                                                      | Contenu (`scraper.*`)                                                                                                                                                                                        |
+| --------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `sync.started`        | info                                                                        | `runId`, `scope`, `source` (`fast` ou `raw`), `total`, `byOrigin` (nombre de jeux par origine)                                                                                                               |
+| `sync.finished`       | info, warn si `partial`/`aborted`, error si `failed`                        | `runId`, `scope`, `outcome` (`success`, `partial`, `aborted`, `failed`), `total`, `checked`, `changed`, `updated`, `unchanged`, `notFound`, `failed`, `durationMs`, `byOrigin` (le même rapport par origine) |
+| `sync.game.updated`   | info                                                                        | `runId`, `origin`, `threadId`, `lastChange`, `version`, `apiStatus`, `games`, `editions`                                                                                                                     |
+| `sync.game.not_found` | warn                                                                        | `runId`, `origin`, `threadId` (thread supprimé, privé, déplacé, ou invisible pour la clé LewdCorner)                                                                                                         |
+| `sync.game.failed`    | warn, error si `bad_request`/`invalid_response`/`unauthorized`              | `runId`, `origin`, `threadId`, `kind`, `reason`                                                                                                                                                              |
+| `game.refreshed`      | info                                                                        | `gameId`, `origin`, `threadId`, `updateName`, `lastChange`, `games`, `editions`                                                                                                                              |
+| `indexer.request`     | info pour `/fast`, debug pour le reste, warn si échec ou plus de 30 s       | `path`, `status`, `durationMs`, `cache` (`cf-cache-status`)                                                                                                                                                  |
+| `lewdcorner.request`  | info pour `v1/releases`, debug pour le reste, warn si échec ou statut ≥ 400 | `path`, `status`, `durationMs`                                                                                                                                                                               |
+| `indexer.error`       | warn                                                                        | `kind`, `reason` (API de F95Checker ou de LewdCorner en échec)                                                                                                                                               |
+| `http.request`        | info, warn si 4xx, error si 5xx                                             | `method`, `path`, `route`, `status`, `durationMs` (le healthcheck est exclu)                                                                                                                                 |
 
 Pistes de requêtes Kibana : `event.action: "sync.finished" and scraper.outcome: "partial"` (cycles à problème), `event.action: "sync.game.failed"` (jeux en erreur), `event.action: "indexer.request" and scraper.path: /fast*` (latence de `/fast`, à regarder avant d'incriminer le scraper si WillyJL est lent). Un `sync.started` sans `sync.finished` correspondant (même `runId`) signale un cycle interrompu brutalement.
 
