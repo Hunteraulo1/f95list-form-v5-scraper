@@ -29,6 +29,28 @@ const envSchema = v.object({
   PORT: v.optional(port, '3000'),
   AUTH_TOKEN: v.pipe(v.string(), v.minLength(16)),
   FULL_CONCURRENCY: v.optional(concurrency, '5'),
+  //? Clé personnelle LewdCorner (`lu6.<id>.<48 hex>`). Absente : les threads LewdCorner sont refusés.
+  LC_API_KEY: v.optional(
+    v.union([
+      v.literal(''),
+      v.pipe(v.string(), v.regex(/^lu6\.\d+\.[0-9a-f]{48}$/)),
+    ]),
+    '',
+  ),
+  LC_API_URL: v.optional(
+    v.pipe(v.string(), v.url()),
+    'https://lewdcorner.com/lu-api/',
+  ),
+  //? 2,5 s : 24 requêtes par minute, sous les 30 du rang Lewd Member.
+  LC_MIN_INTERVAL_MS: v.optional(
+    v.pipe(
+      v.string(),
+      v.regex(/^\d+$/),
+      v.transform(Number),
+      v.maxValue(60_000),
+    ),
+    '2500',
+  ),
   //? Champs `service.name` et `service.environment` des logs.
   SERVICE_NAME: v.optional(
     v.pipe(v.string(), v.minLength(1)),
@@ -56,6 +78,9 @@ export const loadConfig = (
     PORT,
     AUTH_TOKEN,
     FULL_CONCURRENCY,
+    LC_API_KEY,
+    LC_API_URL,
+    LC_MIN_INTERVAL_MS,
     SERVICE_NAME,
     APP_ENV,
     LOG_LEVEL,
@@ -68,6 +93,14 @@ export const loadConfig = (
     port: PORT,
     authToken: AUTH_TOKEN,
     fullConcurrency: FULL_CONCURRENCY,
+    lewdcorner:
+      LC_API_KEY === ''
+        ? null
+        : {
+            apiUrl: LC_API_URL,
+            apiKey: LC_API_KEY,
+            minIntervalMs: LC_MIN_INTERVAL_MS,
+          },
     logLevel: LOG_LEVEL,
     serviceName: SERVICE_NAME,
     environment: APP_ENV,

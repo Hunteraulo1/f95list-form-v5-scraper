@@ -12,6 +12,21 @@ describe('loadConfig', () => {
     expect(config.fullConcurrency).toBe(5);
   });
 
+  test('LewdCorner désactivé sans clé, configuré avec une clé valide', () => {
+    expect(loadConfig({ AUTH_TOKEN }).lewdcorner).toBeNull();
+    expect(loadConfig({ AUTH_TOKEN, LC_API_KEY: '' }).lewdcorner).toBeNull();
+
+    const key = `lu6.123.${'0f'.repeat(24)}`;
+    expect(loadConfig({ AUTH_TOKEN, LC_API_KEY: key }).lewdcorner).toEqual({
+      apiUrl: 'https://lewdcorner.com/lu-api/',
+      apiKey: key,
+      minIntervalMs: 2500,
+    });
+    expect(() => loadConfig({ AUTH_TOKEN, LC_API_KEY: 'pas-une-cle' })).toThrow(
+      'Configuration invalide',
+    );
+  });
+
   test('le User-Agent identifie le projet, sa version et un contact', () => {
     const config = loadConfig({
       AUTH_TOKEN,

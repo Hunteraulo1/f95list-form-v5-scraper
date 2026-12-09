@@ -16,6 +16,10 @@ export type IndexerErrorKind =
   | 'index_error'
   //? `400` (id invalide) ou `406` (`ts` dans le futur) : c'est un bug de notre côté.
   | 'bad_request'
+  //? API LewdCorner : clé absente, invalide ou révoquée (`401`), ou rang sans accès (`403`).
+  | 'unauthorized'
+  //? API LewdCorner : `429` dont le `Retry-After` dépasse ce qu'on accepte d'attendre.
+  | 'rate_limited'
   | 'http'
   | 'network'
   | 'invalid_response';

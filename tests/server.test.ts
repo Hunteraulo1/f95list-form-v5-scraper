@@ -2,14 +2,19 @@ import { describe, expect, test } from 'bun:test';
 import * as v from 'valibot';
 import { type IndexerClient, IndexerError } from '../src/indexer/client.ts';
 import { threadSchema } from '../src/indexer/schemas.ts';
+import type { LcClient } from '../src/lewdcorner/client.ts';
+import { lcGameSchema } from '../src/lewdcorner/schemas.ts';
 import { CHECK_MAX_THREADS, createApp } from '../src/server/app.ts';
 import { captureLogger, fixture } from './helpers.ts';
 
 const TOKEN = 'a-token-of-16-chars+';
 const TS = 1782662170;
 const gameThread = v.parse(threadSchema, fixture('full-game'));
+const lcGame = v.parse(lcGameSchema, fixture('lc-game'));
 
-const setup = (overrides: { client?: Partial<IndexerClient> } = {}) => {
+const setup = (
+  overrides: { client?: Partial<IndexerClient>; lcClient?: LcClient } = {},
+) => {
   const calls = { fast: [] as number[][], full: [] as number[] };
   const client: IndexerClient = {
     fast: async (ids) => {
@@ -29,6 +34,7 @@ const setup = (overrides: { client?: Partial<IndexerClient> } = {}) => {
     captured,
     app: createApp({
       client,
+      lcClient: overrides.lcClient,
       fullConcurrency: 2,
       authToken: TOKEN,
       logger: captured.logger,
@@ -99,7 +105,12 @@ describe('POST /threads/check', () => {
       [2, 'changed'],
       [3, 'changed'],
     ]);
-    expect(results[0]).toEqual({ id: 1, result: 'unchanged', lastChange: TS });
+    expect(results[0]).toEqual({
+      origin: 'F95zone',
+      id: 1,
+      result: 'unchanged',
+      lastChange: TS,
+    });
     expect(results[1]).toMatchObject({
       lastChange: TS,
       status: 'completed',
@@ -284,5 +295,160 @@ describe('logs', () => {
       notFound: 0,
       failed: 0,
     });
+  });
+});
+
+describe('doublons', () => {
+  test('un doublon garde la place du premier et le lastChange du dernier, comme avant', async () => {
+    const { app, calls } = setup();
+
+    const response = await call(app, 'POST', '/threads/check', {
+      threads: [
+        { id: 1, lastChange: TS - 10 },
+        { id: 2, lastChange: TS },
+        { id: 1, lastChange: TS },
+      ],
+    });
+    const { results } = (await response.json()) as Results;
+
+    expect(results.map((r) => [r.id, r.result, r.lastChange])).toEqual([
+      [1, 'unchanged', TS],
+      [2, 'unchanged', TS],
+    ]);
+    expect(calls.full).toEqual([]);
+  });
+});
+
+describe('LewdCorner', () => {
+  const lc = (paths: string[] = []): LcClient => ({
+    releases: async (since) => {
+      paths.push(`releases:${since}`);
+      return {
+        items: [{ thread_id: 14806, version: '0.82', on_lc_at: since + 10 }],
+        next: since + 10,
+      };
+    },
+    game: async (id) => {
+      paths.push(`game:${id}`);
+      return lcGame;
+    },
+  });
+
+  test('POST /threads/check : chaque origine passe par son API, résultats dans l’ordre reçu', async () => {
+    const paths: string[] = [];
+    const { app, calls } = setup({ lcClient: lc(paths) });
+    const since = Math.floor(Date.now() / 1000) - 3600;
+
+    const response = await call(app, 'POST', '/threads/check', {
+      threads: [
+        { id: 14806, origin: 'LewdCorner', lastChange: since },
+        { id: 1, lastChange: TS },
+        { id: 777, origin: 'LewdCorner', lastChange: since },
+        // même id qu'un thread F95zone : ce n'est pas un doublon
+        { id: 1, origin: 'LewdCorner' },
+      ],
+    });
+    const { results } = (await response.json()) as Results;
+
+    expect(response.status).toBe(200);
+    expect(results.map((r) => [r.origin, r.id, r.result])).toEqual([
+      ['LewdCorner', 14806, 'changed'],
+      ['F95zone', 1, 'unchanged'],
+      ['LewdCorner', 777, 'unchanged'],
+      ['LewdCorner', 1, 'changed'],
+    ]);
+    expect(results[0]).toMatchObject({
+      lastChange: lcGame.on_lc_at,
+      status: 'completed',
+      thread: { name: 'Example Game', version: '0.82' },
+    });
+    expect(calls.fast).toEqual([[1]]);
+    expect(paths[0]).toBe(`releases:${since}`);
+    expect(paths.slice(1).sort()).toEqual(['game:1', 'game:14806']);
+  });
+
+  test('sans clé, les threads LewdCorner échouent sans bloquer les autres', async () => {
+    const { app } = setup();
+
+    const response = await call(app, 'POST', '/threads/check', {
+      threads: [
+        { id: 1, lastChange: TS },
+        { id: 2, origin: 'LewdCorner' },
+      ],
+    });
+    const { results } = (await response.json()) as Results;
+
+    expect(results).toEqual([
+      { origin: 'F95zone', id: 1, result: 'unchanged', lastChange: TS },
+      {
+        origin: 'LewdCorner',
+        id: 2,
+        result: 'failed',
+        kind: 'unsupported_origin',
+        message: 'LewdCorner non configuré (LC_API_KEY absente)',
+      },
+    ]);
+  });
+
+  test('les ids LewdCorner peuvent dépasser la limite F95zone, pas une origine inconnue', async () => {
+    const { app } = setup({ lcClient: lc() });
+
+    const ok = await call(app, 'POST', '/threads/check', {
+      threads: [{ id: 1_500_000, origin: 'LewdCorner' }],
+    });
+    expect(ok.status).toBe(200);
+    for (const thread of [{ id: 1_500_000 }, { id: 1, origin: 'F95' }]) {
+      const response = await call(app, 'POST', '/threads/check', {
+        threads: [thread],
+      });
+      expect(response.status).toBe(400);
+    }
+  });
+
+  test('GET /threads/:id?origin=LewdCorner : données fraîches, ou 422 sans clé', async () => {
+    const without = setup();
+    expect(
+      (await call(without.app, 'GET', '/threads/14806?origin=LewdCorner'))
+        .status,
+    ).toBe(422);
+
+    const { app, calls } = setup({ lcClient: lc() });
+    const response = await call(app, 'GET', '/threads/14806?origin=LewdCorner');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      threadId: 14806,
+      origin: 'LewdCorner',
+      lastChange: lcGame.on_lc_at,
+      status: 'completed',
+      thread: { name: 'Example Game' },
+    });
+    expect(calls.fast).toEqual([]);
+    expect((await call(app, 'GET', '/threads/14806?origin=autre')).status).toBe(
+      400,
+    );
+  });
+
+  test('un thread LewdCorner introuvable renvoie 404, une clé refusée 502', async () => {
+    const failing = (kind: 'not_found' | 'unauthorized') =>
+      setup({
+        lcClient: {
+          ...lc(),
+          game: async () => {
+            throw new IndexerError(kind, kind);
+          },
+        },
+      }).app;
+
+    expect(
+      (await call(failing('not_found'), 'GET', '/threads/9?origin=LewdCorner'))
+        .status,
+    ).toBe(404);
+    const refused = await call(
+      failing('unauthorized'),
+      'GET',
+      '/threads/9?origin=LewdCorner',
+    );
+    expect(refused.status).toBe(502);
+    expect(await refused.json()).toMatchObject({ error: 'unauthorized' });
   });
 });
