@@ -4,8 +4,13 @@ import { editionStatus } from '../mapping.ts';
 import type { TrackedGame } from '../sync/cycle.ts';
 import { toColumns } from './columns.ts';
 
-//? Seule l'origine F95zone passe par l'API de F95Checker. Les autres sites viendront plus tard.
-export const ORIGIN_NAME = 'F95zone';
+//? Valeurs de `origin-website.name`. F95zone passe par l'API de F95Checker, LewdCorner par la
+//? sienne. Les autres origines ne sont pas synchronisées.
+export const ORIGINS = ['F95zone', 'LewdCorner'] as const;
+export type Origin = (typeof ORIGINS)[number];
+export const ORIGIN_NAME: Origin = 'F95zone';
+export const isOrigin = (name: string): name is Origin =>
+  (ORIGINS as readonly string[]).includes(name);
 
 /**
  * - `active` : jeux actifs avec au moins une traduction active, mis à jour toutes les 6 h ;
@@ -15,6 +20,8 @@ export const ORIGIN_NAME = 'F95zone';
 export type SyncScope = 'active' | 'inactive' | 'all';
 
 export interface ApplyInput {
+  /** `F95zone` par défaut. */
+  origin?: Origin;
   threadId: number;
   /** Nul quand la donnée vient de `/raw` : le `last_change` en base est alors conservé. */
   lastChange: number | null;
@@ -29,15 +36,15 @@ export interface ApplyResult {
 }
 
 export interface GameRepository {
-  /** Jeux F95zone en `autoCheck`, avec leur `last_change` connu. */
-  listTracked(scope: SyncScope): Promise<TrackedGame[]>;
+  /** Jeux de l'origine (`F95zone` par défaut) en `autoCheck`, avec leur `last_change` connu. */
+  listTracked(scope: SyncScope, origin?: Origin): Promise<TrackedGame[]>;
   findGame(
     gameId: number,
   ): Promise<{ id: number; threadId: number | null; origin: string } | null>;
   /** Écrit les données du thread sur le jeu et sur ses éditions en `autoCheck`. */
   applyThread(input: ApplyInput): Promise<ApplyResult>;
   /** Le timestamp n'a pas bougé : on note seulement que la vérification a eu lieu. */
-  markChecked(threadIds: readonly number[]): Promise<void>;
+  markChecked(threadIds: readonly number[], origin?: Origin): Promise<void>;
 }
 
 //? Les tables appartiennent au projet principal (MikroORM). Ces requêtes ne doivent lire et écrire
@@ -49,7 +56,7 @@ const IS_ACTIVE = `(g.active = 1 AND EXISTS (
 ))`;
 
 export const createGameRepository = (pool: Pool): GameRepository => ({
-  async listTracked(scope) {
+  async listTracked(scope, origin = ORIGIN_NAME) {
     const scopeFilter = {
       active: `AND ${IS_ACTIVE}`,
       inactive: `AND NOT ${IS_ACTIVE}`,
@@ -63,7 +70,7 @@ export const createGameRepository = (pool: Pool): GameRepository => ({
        WHERE o.name = ? AND g.auto_check = 1 AND g.thread_id IS NOT NULL
        ${scopeFilter}
        ORDER BY g.thread_id`,
-      [ORIGIN_NAME],
+      [origin],
     );
     return rows.map((row) => ({
       id: Number(row.id),
@@ -88,7 +95,13 @@ export const createGameRepository = (pool: Pool): GameRepository => ({
       : null;
   },
 
-  async applyThread({ threadId, lastChange, thread, updateName }) {
+  async applyThread({
+    origin = ORIGIN_NAME,
+    threadId,
+    lastChange,
+    thread,
+    updateName,
+  }) {
     const { game, edition } = toColumns(thread);
     const status = editionStatus(thread.status);
     const name = updateName && thread.name !== '' ? thread.name : null;
@@ -126,7 +139,7 @@ export const createGameRepository = (pool: Pool): GameRepository => ({
           game.downloads,
           game.reviews,
           threadId,
-          ORIGIN_NAME,
+          origin,
         ],
       );
 
@@ -138,7 +151,7 @@ export const createGameRepository = (pool: Pool): GameRepository => ({
              e.status = COALESCE(?, e.status),
              e.last_auto_check = NOW()
          WHERE g.thread_id = ? AND o.name = ? AND e.auto_check = 1 AND e.active = 1`,
-        [edition.version, status, threadId, ORIGIN_NAME],
+        [edition.version, status, threadId, origin],
       );
 
       await connection.commit();
@@ -151,7 +164,7 @@ export const createGameRepository = (pool: Pool): GameRepository => ({
     }
   },
 
-  async markChecked(threadIds) {
+  async markChecked(threadIds, origin = ORIGIN_NAME) {
     if (threadIds.length === 0) return;
     await pool.query(
       `UPDATE game_edition e
@@ -159,7 +172,7 @@ export const createGameRepository = (pool: Pool): GameRepository => ({
        JOIN \`origin-website\` o ON o.id = g.website
        SET e.last_auto_check = NOW()
        WHERE g.thread_id IN (?) AND o.name = ? AND e.auto_check = 1 AND e.active = 1`,
-      [threadIds, ORIGIN_NAME],
+      [threadIds, origin],
     );
   },
 });
