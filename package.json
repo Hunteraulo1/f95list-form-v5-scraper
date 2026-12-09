@@ -1,7 +1,7 @@
 {
   "name": "f95list-form-v5-scraper",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.1.0",
   "type": "module",
   "scripts": {
     "prepare": "husky || true",
