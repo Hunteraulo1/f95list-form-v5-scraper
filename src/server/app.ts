@@ -4,22 +4,28 @@ import { HTTPException } from 'hono/http-exception';
 import { routePath } from 'hono/route';
 import * as v from 'valibot';
 import { type IndexerClient, IndexerError } from '../indexer/client.ts';
+import type { LcClient } from '../lewdcorner/client.ts';
+import { lcGameToThread } from '../lewdcorner/schemas.ts';
 import type { Logger } from '../logger.ts';
 import { threadStatus } from '../mapping.ts';
-import { checkThreads } from '../sync/check.ts';
+import { checkThreads, ORIGINS, type Origin } from '../sync/check.ts';
 import { fetchLatest } from '../sync/latest.ts';
 
 //? Au-delà, une requête dépasse la minute (5 paquets `/fast` de 10, à la file) : à l'appelant
 //? de découper.
 export const CHECK_MAX_THREADS = 50;
 
-//? Ids de thread F95 : entiers positifs.
+//? Ids de thread : entiers positifs, 999 999 au plus sur F95zone (limite de l'API de F95Checker).
+const F95_THREAD_ID_MAX = 999_999;
 const threadId = v.pipe(
   v.number(),
   v.integer(),
   v.minValue(1),
-  v.maxValue(999_999),
+  v.maxValue(99_999_999),
 );
+const origin = v.optional(v.picklist(ORIGINS), 'F95zone');
+const fitsOrigin = (t: { id: number; origin: Origin }) =>
+  t.origin !== 'F95zone' || t.id <= F95_THREAD_ID_MAX;
 
 const threadIdParam = v.pipe(
   v.string(),
@@ -31,14 +37,20 @@ const threadIdParam = v.pipe(
 const checkBodySchema = v.object({
   threads: v.pipe(
     v.array(
-      v.object({
-        id: threadId,
-        //? Timestamp renvoyé par un précédent appel. Absent ou nul : thread jamais vérifié, `/full` forcé.
-        lastChange: v.optional(
-          v.nullable(v.pipe(v.number(), v.integer(), v.minValue(1))),
-          null,
-        ),
-      }),
+      v.pipe(
+        v.object({
+          id: threadId,
+          //? `F95zone` par défaut.
+          origin,
+          //? Timestamp renvoyé par un précédent appel. Absent ou nul : thread jamais vérifié,
+          //? récupération complète forcée.
+          lastChange: v.optional(
+            v.nullable(v.pipe(v.number(), v.integer(), v.minValue(1))),
+            null,
+          ),
+        }),
+        v.check((t) => fitsOrigin(t), 'Id de thread F95zone invalide'),
+      ),
     ),
     v.minLength(1),
     v.maxLength(CHECK_MAX_THREADS),
@@ -47,6 +59,8 @@ const checkBodySchema = v.object({
 
 export interface AppDeps {
   client: IndexerClient;
+  /** Absent : les threads LewdCorner ne sont pas pris en charge (pas de clé d'API). */
+  lcClient?: LcClient;
   fullConcurrency: number;
   authToken: string;
   logger: Logger;
@@ -54,6 +68,7 @@ export interface AppDeps {
 
 export const createApp = ({
   client,
+  lcClient,
   fullConcurrency,
   authToken,
   logger,
@@ -102,6 +117,7 @@ export const createApp = ({
 
     const results = await checkThreads(body.output.threads, {
       client,
+      lcClient,
       fullConcurrency,
       //? L'appelant a abandonné : inutile de continuer à solliciter l'API.
       signal: c.req.raw.signal,
@@ -123,15 +139,35 @@ export const createApp = ({
   });
 
   //? Données fraîches d'un thread (ajout d'un jeu, scrape manuel), sans comparer à un `lastChange`.
+  //? `?origin=LewdCorner` pour un thread LewdCorner (`F95zone` par défaut).
   app.get('/threads/:threadId', async (c) => {
     const id = v.safeParse(threadIdParam, c.req.param('threadId'));
-    if (!id.success) {
+    const from = v.safeParse(origin, c.req.query('origin'));
+    if (
+      !id.success ||
+      !from.success ||
+      !fitsOrigin({ id: id.output, origin: from.output })
+    ) {
       return c.json({ error: 'invalid_request' }, 400);
+    }
+
+    if (from.output === 'LewdCorner') {
+      if (!lcClient) return c.json({ error: 'unsupported_origin' }, 422);
+      const game = await lcClient.game(id.output);
+      const thread = lcGameToThread(game);
+      return c.json({
+        threadId: id.output,
+        origin: from.output,
+        lastChange: game.on_lc_at,
+        status: threadStatus(thread.status),
+        thread,
+      });
     }
 
     const { lastChange, thread } = await fetchLatest(client, id.output);
     return c.json({
       threadId: id.output,
+      origin: from.output,
       lastChange,
       status: threadStatus(thread.status),
       thread,
@@ -147,7 +183,7 @@ export const createApp = ({
       }
       logger.warn(
         { event: 'indexer.error', kind: error.kind, reason: error.message },
-        'erreur API F95Checker',
+        'erreur de l’API distante',
       );
       return c.json({ error: error.kind, message: error.message }, 502);
     }
