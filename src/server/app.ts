@@ -5,13 +5,13 @@ import { routePath } from 'hono/route';
 import * as v from 'valibot';
 import type { GameRepository } from '../db/games.ts';
 import { type IndexerClient, IndexerError } from '../indexer/client.ts';
+import type { LcClient } from '../lewdcorner/client.ts';
 import type { Logger } from '../logger.ts';
 import { editionStatus } from '../mapping.ts';
 import type { SyncController } from '../sync/controller.ts';
-import { fetchLatest } from '../sync/latest.ts';
-import { refreshGame } from '../sync/refresh.ts';
+import { fetchThread, isSupported, refreshGame } from '../sync/refresh.ts';
 
-//? Ids MySQL (`mediumint unsigned` pour `game.id`) et ids de thread F95 : entiers positifs.
+//? Ids MySQL (`mediumint unsigned` pour `game.id`) et ids de thread : entiers positifs.
 const idParam = v.pipe(
   v.string(),
   v.regex(/^\d+$/),
@@ -34,6 +34,8 @@ export interface AppDeps {
   controller: SyncController;
   repository: GameRepository;
   client: IndexerClient;
+  /** Absent : les jeux LewdCorner ne sont ni synchronisés ni actualisables (pas de clé d'API). */
+  lcClient?: LcClient;
   authToken: string;
   logger: Logger;
 }
@@ -42,6 +44,7 @@ export const createApp = ({
   controller,
   repository,
   client,
+  lcClient,
   authToken,
   logger,
 }: AppDeps) => {
@@ -79,6 +82,7 @@ export const createApp = ({
   //? Répond tout de suite : le cycle peut durer des heures (première synchro à froid).
   //? Coolify : `scope: "active"` toutes les 6 h, `scope: "inactive"` une fois par jour. Les jeux
   //? inactifs passent par `/raw` : donnée possiblement périmée, mais aucun `/fast` chez WillyJL.
+  //? Les jeux LewdCorner du même scope passent par l'API de LewdCorner, si une clé est configurée.
   app.post('/sync', async (c) => {
     const body = v.safeParse(
       syncBodySchema,
@@ -94,23 +98,24 @@ export const createApp = ({
       return c.json({ error: 'sync_already_running' }, 409);
     }
 
-    const games = await repository.listTracked(body.output.scope);
-    if (games.length === 0) {
-      return c.json({ started: false, total: 0 }, 200);
+    const { scope } = body.output;
+    const games = await repository.listTracked(scope);
+    const lcGames = lcClient
+      ? await repository.listTracked(scope, 'LewdCorner')
+      : [];
+    const byOrigin = {
+      F95zone: games.length,
+      ...(lcClient && { LewdCorner: lcGames.length }),
+    };
+    const total = games.length + lcGames.length;
+    if (total === 0) {
+      return c.json({ started: false, total, byOrigin }, 200);
     }
-    const source = body.output.scope === 'inactive' ? 'raw' : 'fast';
-    if (!controller.start(games, { scope: body.output.scope, source })) {
+    const source = scope === 'inactive' ? 'raw' : 'fast';
+    if (!controller.start(games, { scope, source, lcGames })) {
       return c.json({ error: 'sync_already_running' }, 409);
     }
-    return c.json(
-      {
-        started: true,
-        scope: body.output.scope,
-        source,
-        total: games.length,
-      },
-      202,
-    );
+    return c.json({ started: true, scope, source, total, byOrigin }, 202);
   });
 
   app.get('/status', (c) => c.json(controller.status()));
@@ -127,7 +132,7 @@ export const createApp = ({
     }
 
     const result = await refreshGame(
-      { repository, client },
+      { repository, client, lcClient },
       gameId.output,
       body.output,
     );
@@ -141,6 +146,7 @@ export const createApp = ({
       {
         event: 'game.refreshed',
         gameId: result.gameId,
+        origin: result.origin,
         threadId: result.threadId,
         updateName: body.output.updateName,
         lastChange: result.lastChange,
@@ -152,16 +158,31 @@ export const createApp = ({
     return c.json(result);
   });
 
-  //? Aperçu d'un jeu qui n'existe pas encore en base : rien n'est écrit.
+  //? Aperçu d'un jeu qui n'existe pas encore en base : rien n'est écrit. `?origin=` prend le nom
+  //? de l'origine en base (`F95zone` par défaut, ou `LewdCorner`).
   app.get('/threads/:threadId', async (c) => {
     const threadId = v.safeParse(idParam, c.req.param('threadId'));
-    if (!threadId.success || threadId.output > 999_999) {
+    const origin = c.req.query('origin') ?? 'F95zone';
+    if (
+      !threadId.success ||
+      (origin === 'F95zone' && threadId.output > 999_999)
+    ) {
       return c.json({ error: 'invalid_request' }, 400);
     }
+    if (!isSupported({ lcClient }, origin)) {
+      return c.json({ error: 'unsupported_origin' }, 422);
+    }
 
-    const { lastChange, thread } = await fetchLatest(client, threadId.output);
+    const latest = await fetchThread(
+      { client, lcClient },
+      origin,
+      threadId.output,
+    );
+    if (!latest) return c.json({ error: 'unsupported_origin' }, 422);
+    const { lastChange, thread } = latest;
     return c.json({
       threadId: threadId.output,
+      origin,
       lastChange,
       //? Valeur de `game_edition.status` correspondante, `null` si l'API renvoie un statut inconnu.
       editionStatus: editionStatus(thread.status),
@@ -178,7 +199,7 @@ export const createApp = ({
       }
       logger.warn(
         { event: 'indexer.error', kind: error.kind, reason: error.message },
-        'erreur API F95Checker',
+        'erreur de l’API distante',
       );
       return c.json({ error: error.kind, message: error.message }, 502);
     }

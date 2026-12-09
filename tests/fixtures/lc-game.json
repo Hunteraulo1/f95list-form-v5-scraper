@@ -1,0 +1,32 @@
+{
+  "id": 14806,
+  "title": "Example Game",
+  "developer": "Example Studio",
+  "version": "0.82",
+  "url": "https://lewdcorner.com/threads/example-game-v0-82-example-studio.14806/",
+  "kind": "update",
+  "released_at": 1796126400,
+  "on_lc_at": 1796815915,
+  "posted_at": 1734976126,
+  "catch_up": true,
+  "plus": false,
+  "abandoned": false,
+  "prefixes": ["VN", "Ren'Py", "DAZ", "Completed"],
+  "tags": ["3dcg", "animated"],
+  "platforms": ["Linux", "Mac", "Windows"],
+  "cover": "https://lewdcorner.com/data/lc_luv6/thumbs/776/776659-855965ee41302b4f-w720.webp",
+  "previews": [
+    "https://lewdcorner.com/data/lc_luv6/thumbs/776/776660-aaaaaaaaaaaaaaaa-w720.webp"
+  ],
+  "overview": "Overview: an example game.",
+  "rating": 4.25,
+  "rating_count": 12,
+  "replies": 26,
+  "views": 21329,
+  "likes": 1,
+  "bookmarked": false,
+  "releases": [
+    { "version": "0.82", "kind": "update", "released_at": 1796126400, "on_lc_at": 1796815915 },
+    { "version": "0.75", "kind": "update", "released_at": 1783841428, "on_lc_at": 1783841428 }
+  ]
+}
