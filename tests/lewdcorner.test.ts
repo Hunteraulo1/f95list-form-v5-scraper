@@ -12,6 +12,7 @@ import {
   lcGameSchema,
   lcGameToThread,
 } from '../src/lewdcorner/schemas.ts';
+import { convertLcTags, tagSlug } from '../src/lewdcorner/tags.ts';
 import { threadStatus } from '../src/mapping.ts';
 import type { SyncSink } from '../src/sync/cycle.ts';
 import { fixture, jsonResponse } from './helpers.ts';
@@ -60,6 +61,46 @@ describe('lcGameToThread', () => {
     expect(thread.version).toBeNull();
     expect(thread.developer).toBeNull();
     expect(thread.lastUpdated).toBe(game.released_at);
+  });
+});
+
+describe('convertLcTags', () => {
+  test('slug XenForo d’un libellé', () => {
+    expect(tagSlug('futa/trans protagonist')).toBe('futatrans-protagonist');
+    expect(tagSlug('point & click')).toBe('point-click');
+    expect(tagSlug('gay (avoidable)')).toBe('gay-avoidable');
+    expect(tagSlug('sci-fi')).toBe('sci-fi');
+  });
+
+  test('convertit en identifiants F95Checker, sans doublon, alias compris', () => {
+    expect(
+      convertLcTags([
+        '3dcg',
+        'big-tits',
+        'futatrans-protagonist',
+        'male-domination',
+        'netorare',
+        'ntr', // même identifiant que netorare
+      ]),
+    ).toEqual({ ids: [4, 37, 58, 76, 90], unknown: [] });
+  });
+
+  test('ignore les tags sans équivalent, garde les inconnus à part', () => {
+    expect(
+      convertLcTags(['small-tits', 'action', 'wholesome', '3dcg']),
+    ).toEqual({
+      ids: [4],
+      unknown: ['wholesome'],
+    });
+  });
+
+  test('lcGameToThread remplit tags et unknownTags', () => {
+    const thread = lcGameToThread({
+      ...game,
+      tags: ['3dcg', 'animated', 'mystery'],
+    });
+    expect(thread.tags).toEqual([4, 8]);
+    expect(thread.unknownTags).toEqual(['mystery']);
   });
 });
 
