@@ -30,7 +30,7 @@ Le `lastChange` d'un thread LewdCorner est la date d'arrivée de sa version sur 
 
 La clé agit **au nom de son propriétaire** : un thread Plus, Games+ ou AI+ que ce compte ne peut pas voir, ou qu'il a masqué, sort en `not_found`. Le quota dépend de son rang (Lewd Member : 300 requêtes par heure, 30 par minute, toutes clés du compte confondues) : toutes les requêtes passent une à une, espacées de `LC_MIN_INTERVAL_MS` (2,5 s par défaut). Un `429` est réessayé une fois après le `Retry-After` s'il ne dépasse pas 2 minutes ; sinon le thread échoue en `rate_limited`.
 
-Les données sont renvoyées au même format `Thread` que pour F95zone : `title` → `name`, `overview` → `description`, `cover` → `imageUrl`, `on_lc_at` (à défaut `released_at`) → `lastUpdated`, `rating` / `rating_count` → `score` / `votes`. Le statut vient des préfixes `Completed`, `On Hold` et `Abandoned` (ou du champ `abandoned`) ; sans aucun d'eux, le jeu est en cours. LewdCorner ne fournit ni liens ni avis : `downloads` et `reviews` sont vides, `type` vaut `0` et `tags` est vide.
+Les données sont renvoyées au même format `Thread` que pour F95zone : `title` → `name`, `overview` → `description`, `cover` → `imageUrl`, `on_lc_at` (à défaut `released_at`) → `lastUpdated`, `rating` / `rating_count` → `score` / `votes`. Le statut vient des préfixes `Completed`, `On Hold` et `Abandoned` (ou du champ `abandoned`) ; sans aucun d'eux, le jeu est en cours. Les tags LewdCorner (des slugs comme `big-tits`) sont convertis en **identifiants de tags F95Checker**, d'après la table de f95list-extractor ([src/lewdcorner/tags.ts](src/lewdcorner/tags.ts)) : `thread.tags` a donc le même sens pour les deux origines. Les slugs sans correspondance vont dans `thread.unknownTags`. LewdCorner ne fournit ni liens ni avis : `downloads` et `reviews` sont vides, et `type` vaut `0`.
 
 ## API HTTP
 
@@ -91,7 +91,7 @@ Passe par `/fast` puis `/full` (ou `v1/game` avec `?origin=LewdCorner`), sans ri
 ### Conversions
 
 - `status` : `in_progress`, `completed`, `on_hold` ou `abandoned`, d'après [src/mapping.ts](src/mapping.ts). Vaut `null` pour un identifiant inconnu : l'appelant garde alors son statut. L'identifiant brut reste disponible dans `thread.status`.
-- `thread.type` (moteur) et `thread.tags` sont des **identifiants numériques non convertis**. Le mapping des tags vient de F95Checker (GPLv3) : reprise à décider.
+- `thread.type` (moteur) et `thread.tags` sont des **identifiants numériques F95Checker non convertis en libellés** (f95-france fait la conversion des tags). Pour LewdCorner, `thread.tags` contient les mêmes identifiants, et `type` vaut `0`.
 - `thread.version` vaut `null` si elle est inconnue, `thread.imageUrl` vaut `null` sans image.
 - `thread.lastUpdated`, `lastChange` et `thread.cachedAt` sont des timestamps unix en secondes.
 
