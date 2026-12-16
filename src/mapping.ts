@@ -1,8 +1,5 @@
 export type ThreadStatus =
-  | 'in_progress'
-  | 'completed'
-  | 'abandoned'
-  | 'on_hold';
+  'in_progress' | 'completed' | 'abandoned' | 'on_hold';
 
 //? Identifiants de statut de l'API → libellé neutre, que f95-france convertit vers ses propres
 //? statuts. 1, 2 et 4 sont vérifiés sur les données de f95list-form-v5 (24 jeux comparés le
