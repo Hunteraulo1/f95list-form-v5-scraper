@@ -3,6 +3,7 @@ import {
   createIndexerClient,
   type IndexerError,
   type RequestInfo,
+  type StaleInfo,
 } from '../src/indexer/client.ts';
 import { fixture, jsonResponse } from './helpers.ts';
 
@@ -96,6 +97,31 @@ describe('full', () => {
     );
 
     expect((await failure(client.full(1, 1))).kind).toBe('index_error');
+  });
+
+  test('INDEX_ERROR avec données en cache complètes renvoie le thread', async () => {
+    const stale: StaleInfo[] = [];
+    const client = createIndexerClient({
+      baseUrl: 'https://indexer.test',
+      userAgent: 'test',
+      onStale: (info) => stale.push(info),
+      fetch: (async () =>
+        jsonResponse(
+          {
+            ...(fixture('full-game') as Record<string, unknown>),
+            INDEX_ERROR: 'CLOUDFLARE_CAPTCHA',
+          },
+          500,
+        )) as unknown as typeof fetch,
+    });
+
+    const thread = await client.full(1, 1);
+
+    expect(thread.name).toBeString();
+    expect(stale).toHaveLength(1);
+    expect(stale[0]?.code).toBe('CLOUDFLARE_CAPTCHA');
+    expect(stale[0]?.status).toBe(500);
+    expect(stale[0]?.cachedAt).toBe(thread.cachedAt);
   });
 
   test('400 et 406 sont des bad_request', async () => {

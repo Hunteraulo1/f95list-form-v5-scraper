@@ -107,13 +107,14 @@ Une ligne JSON par log sur la sortie standard, au format [ECS](https://www.elast
 
 `event.action` nomme l'événement, tout le reste des données est sous `scraper.*`, une erreur sous `error.*`.
 
-| `event.action`       | Niveau                                                                      | Contenu (`scraper.*`)                                                        |
-| -------------------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `threads.checked`    | info                                                                        | `total`, `changed`, `unchanged`, `notFound`, `failed`                        |
-| `indexer.request`    | info pour `/fast`, debug pour le reste, warn si échec ou plus de 30 s       | `path`, `status`, `durationMs`, `cache` (`cf-cache-status`)                  |
-| `lewdcorner.request` | info pour `v1/releases`, debug pour le reste, warn si échec ou statut ≥ 400 | `path`, `status`, `durationMs`                                               |
-| `indexer.error`      | warn                                                                        | `kind`, `reason` (API de F95Checker ou de LewdCorner en échec)               |
-| `http.request`       | info, warn si 4xx, error si 5xx                                             | `method`, `path`, `route`, `status`, `durationMs` (le healthcheck est exclu) |
+| `event.action`       | Niveau                                                                      | Contenu (`scraper.*`)                                                                                              |
+| -------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `threads.checked`    | info                                                                        | `total`, `changed`, `unchanged`, `notFound`, `failed`                                                              |
+| `indexer.request`    | info pour `/fast`, debug pour le reste, warn si échec ou plus de 30 s       | `path`, `status`, `durationMs`, `cache` (`cf-cache-status`)                                                        |
+| `lewdcorner.request` | info pour `v1/releases`, debug pour le reste, warn si échec ou statut ≥ 400 | `path`, `status`, `durationMs`                                                                                     |
+| `indexer.error`      | warn                                                                        | `kind`, `reason` (API de F95Checker ou de LewdCorner en échec)                                                     |
+| `indexer.stale`      | warn                                                                        | `path`, `status`, `code` (`INDEX_ERROR`), `cachedAt` : réindexage échoué, données en cache de F95Checker utilisées |
+| `http.request`       | info, warn si 4xx, error si 5xx                                             | `method`, `path`, `route`, `status`, `durationMs` (le healthcheck est exclu)                                       |
 
 ## Développement
 

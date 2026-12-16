@@ -12,7 +12,8 @@ const THREAD_ID_MAX = 999_999;
 export type IndexerErrorKind =
   //? Thread supprimé, privé ou déplacé (`404 THREAD_MISSING`).
   | 'not_found'
-  //? L'indexeur n'a pas pu lire le thread (`INDEX_ERROR` non vide, autre que THREAD_MISSING).
+  //? L'indexeur n'a pas pu lire le thread (`INDEX_ERROR` non vide, autre que THREAD_MISSING)
+  //? et n'a renvoyé aucune donnée en cache exploitable.
   | 'index_error'
   //? `400` (id invalide) ou `406` (`ts` dans le futur) : c'est un bug de notre côté.
   | 'bad_request'
@@ -54,9 +55,20 @@ export interface RequestInfo {
   error?: string;
 }
 
+export interface StaleInfo {
+  path: string;
+  status: number;
+  /** Code `INDEX_ERROR` renvoyé par l'API (ex. `CLOUDFLARE_CAPTCHA`). */
+  code: string;
+  /** Unix, en secondes : date des données en cache renvoyées malgré l'erreur. */
+  cachedAt: number;
+}
+
 export interface IndexerClientOptions {
   /** Appelé après chaque requête, réussie ou non : sert à journaliser latences et échecs. */
   onRequest?: (info: RequestInfo) => void;
+  /** Appelé quand l'API renvoie ses données en cache malgré un échec de réindexage. */
+  onStale?: (info: StaleInfo) => void;
   baseUrl: string;
   userAgent: string;
   /** 120 s conseillés par WillyJL : `/fast` peut être long si d'autres réindexages sont en cours. */
@@ -76,6 +88,7 @@ export const createIndexerClient = ({
   timeoutMs = 120_000,
   fetch = globalThis.fetch,
   onRequest,
+  onStale,
 }: IndexerClientOptions): IndexerClient => {
   const base = baseUrl.replace(/\/+$/, '');
 
@@ -156,13 +169,23 @@ export const createIndexerClient = ({
     const envelope = v.safeParse(indexEnvelopeSchema, body);
     if (envelope.success && envelope.output.INDEX_ERROR !== '') {
       const code = envelope.output.INDEX_ERROR;
-      throw new IndexerError(
-        status === 404 || code === 'THREAD_MISSING'
-          ? 'not_found'
-          : 'index_error',
-        `GET ${path} : ${code}`,
-        { status, code },
-      );
+      if (status === 404 || code === 'THREAD_MISSING') {
+        throw new IndexerError('not_found', `GET ${path} : ${code}`, {
+          status,
+          code,
+        });
+      }
+      //? Réindexage échoué (ex. `CLOUDFLARE_CAPTCHA`, renvoyé en `500`) : l'API joint quand même
+      //? sa dernière copie en cache. Comme le client F95Checker, on l'utilise si elle est complète.
+      const cached = v.safeParse(threadSchema, body);
+      if (cached.success) {
+        onStale?.({ path, status, code, cachedAt: cached.output.cachedAt });
+        return cached.output;
+      }
+      throw new IndexerError('index_error', `GET ${path} : ${code}`, {
+        status,
+        code,
+      });
     }
 
     if (status !== 200) {

@@ -34,6 +34,12 @@ const client = serializeFast(
         `GET ${path} ${status ?? 'échec'} (${durationMs} ms)`,
       );
     },
+    onStale: ({ path, status, code, cachedAt }) => {
+      logger.warn(
+        { event: 'indexer.stale', path, status, code, cachedAt },
+        `GET ${path} : ${code}, données en cache utilisées`,
+      );
+    },
   }),
 );
 //? Un seul client LewdCorner aussi : il espace toutes les requêtes pour tenir dans le quota du rang,
